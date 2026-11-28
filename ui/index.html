@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSK Agent Trader — Dashboard</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+  .num { font-size: 1.6rem; font-weight: 700; }
+  small { color: #666; }
+</style>
+</head>
+<body>
+<h1>HSK Agent Trader</h1>
+<p><small>AI Agent Trading · HSK Chain testnet (chain 133) · HSKSwap + Supra oracle</small></p>
+<div class="card"><h2>Positions</h2><div class="num" id="positions">—</div><p><small>Live positions held by the AgentVault.</small></p></div>
+<div class="card"><h2>P&amp;L</h2><div class="num" id="pnl">—</div><p><small>Realised + unrealised, in tUSDT.</small></p></div>
+<div class="card"><h2>Trade journal</h2><div id="journal"><small>No trades yet.</small></div></div>
+<div class="card"><h2>Risk controls</h2>
+  <label>Max trade (tUSDT) <input id="maxTrade" type="number" value="10"></label>
+  <label>Trades/day <input id="maxDaily" type="number" value="20"></label>
+  <label>Min spread (bps) <input id="minSpread" type="number" value="50"></label>
+  <p><small>Controls update the agent config; on-chain caps in the vault are the final guard.</small></p>
+</div>
+<!-- TODO (Kiro): wire this dashboard to the agent (live RPC reads + journal JSON). -->
+<script>console.log('HSK Agent Trader dashboard scaffold — wire live data in build task.');</script>
+</body>
+</html>
