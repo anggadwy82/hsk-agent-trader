@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Import shared config (must be first to avoid circular deps)
-import { HSK, POOL_ABI, USDT_DEC, WHSK_DEC, WBTC_DEC, poolPriceFromSqrtPriceX96 } from './config.mjs';
+import { HSK, POOL_ABI, USDT_DEC, WHSK_DEC, WBTC_DEC, poolPriceFromSqrtPriceX96, POOLS } from './config.mjs';
 
 // Re-export poolPriceFromSqrtPriceX96 for backward compatibility
 export { poolPriceFromSqrtPriceX96 };
@@ -45,23 +45,49 @@ const VAULT_ABI = [
   'function maxTradeUsdt() external view returns (uint256)',
   'function dailyCapUsdt() external view returns (uint256)',
   'function spentTodayUsdt() external view returns (uint256)',
+  'function toUsdtNotional(address token, uint256 amount) external view returns (uint256)',
+  'function pool_WHSK_USDT() external view returns (address)',
+  'function pool_WBTC_USDT() external view returns (address)',
 ];
 
-// Uniswap V3 Quoter ABI for price queries
-const QUOTER_ABI = [
-  'function quoteExactInputSingle(address tokenIn, address tokenOut, uint24 fee, uint256 amountIn, uint160 sqrtPriceLimitX96) external view returns (uint256 amountOut)',
-];
+// Pool ABI comes from config.mjs (imported above as POOL_ABI).
 
-// Get slippage-protected amountOutMinimum using Quoter
-async function getAmountOutMinimum(tokenIn, tokenOut, amountIn, provider) {
-  const quoter = new ethers.Contract(HSK.quoter, QUOTER_ABI, provider);
-  // For tUSDT -> tokenOut swaps, use 0.3% fee
-  const fee = 3000;
-  // Use sqrtPriceX96 = 0 to allow full price range
-  const amountOut = await quoter.quoteExactInputSingle(tokenIn, tokenOut, fee, amountIn, 0);
-  // Add 0.5% slippage buffer
-  const amountOutMinimum = (amountOut * 995n) / 1000n;
-  return amountOutMinimum;
+// Hard-coded pool addresses for HSK testnet (verified on-chain 28 Nov 2026)
+const POOL_ADDRESSES = POOLS;
+
+// Get slippage-protected amountOutMinimum using pool slot0 (NOT Quoter - dead on HSK).
+// Exact BigInt math — NO floating point: Number() loses precision on 96-bit
+// sqrt prices and mixes base units with human prices (the old version was
+// 1e6x too high for USDT->WHSK, which would revert every live trade).
+// price = token1-raw per token0-raw = sqrtPriceX96^2 / 2^192.
+//   buying token0 with token1: out = amountIn * 2^192 / sqrtPriceX96^2
+//   selling token0 for token1: out = amountIn * sqrtPriceX96^2 / 2^192
+// Pool is picked from the pair (WHSK pool vs WBTC pool), never hardcoded.
+export async function getAmountOutMinimum(tokenIn, tokenOut, amountIn, provider) {
+  const poolAddress =
+    tokenIn === HSK.tokens.tWHSK || tokenOut === HSK.tokens.tWHSK
+      ? POOL_ADDRESSES['WHSK/tUSDT']
+      : POOL_ADDRESSES['WBTC/tUSDT'];
+  const pool = new ethers.Contract(poolAddress, POOL_ABI, provider);
+
+  const [sqrtPriceX96] = await pool.slot0();
+  const token0 = await pool.token0();
+  const token1 = await pool.token1();
+
+  const q192 = 2n ** 192n;
+  const sq = sqrtPriceX96 * sqrtPriceX96;
+  let amountOut;
+  if (tokenIn === token1 && tokenOut === token0) {
+    // Buying token0 with token1
+    amountOut = (amountIn * q192) / sq;
+  } else if (tokenIn === token0 && tokenOut === token1) {
+    // Selling token0 for token1
+    amountOut = (amountIn * sq) / q192;
+  } else {
+    throw new Error(`getAmountOutMinimum: no pool route ${tokenIn} -> ${tokenOut}`);
+  }
+  // 1% slippage buffer
+  return (amountOut * 99n) / 100n;
 }
 
 // Check daily trade count from journal
@@ -132,6 +158,9 @@ async function executeTrade(strategy, poolPrice, oraclePrice, spreadBps, provide
     console.log(`    tokenOut: ${tokenOut}`);
     console.log(`    amountIn: ${Number(amountIn) / (10 ** (tokenIn === HSK.tokens.tUSDT ? USDT_DEC : strategy === 'WHSK' ? WHSK_DEC : WBTC_DEC))} tokens`);
     
+    // Compute amountOutMinimum for logging
+    const amountOutMinimum = await getAmountOutMinimum(tokenIn, tokenOut, amountIn, provider);
+    
     const entry = {
       timestamp: new Date().toISOString(),
       type: 'DRY_RUN',
@@ -140,6 +169,7 @@ async function executeTrade(strategy, poolPrice, oraclePrice, spreadBps, provide
       tokenIn,
       tokenOut,
       amountIn: amountIn.toString(),
+      amountOutMinimum: amountOutMinimum.toString(),
       poolPrice: poolPrice,
       oraclePrice,
       spreadBps,
@@ -147,18 +177,20 @@ async function executeTrade(strategy, poolPrice, oraclePrice, spreadBps, provide
     logTrade(entry);
     return entry;
   } else {
-    // Real execution path
-    const vault = new ethers.Contract(CONFIG.VAULT_ADDRESS, VAULT_ABI, provider);
+    // Real execution path — the vault MUST be connected to the signer
+    // (a provider-only contract cannot send txs; the old code passed a
+    // `{ from }` override which ethers v6 ignores).
+    const vault = new ethers.Contract(CONFIG.VAULT_ADDRESS, VAULT_ABI, signer);
     
-    // Get amountOutMinimum from Quoter for slippage protection
+    // Get amountOutMinimum from pool slot0 for slippage protection
     const amountOutMinimum = await getAmountOutMinimum(tokenIn, tokenOut, amountIn, provider);
     
     console.log(`  [EXECUTE] ${strategy} trade`);
     console.log(`    amountIn: ${Number(amountIn) / (10 ** (tokenIn === HSK.tokens.tUSDT ? USDT_DEC : strategy === 'WHSK' ? WHSK_DEC : WBTC_DEC))} tokens`);
     console.log(`    amountOutMinimum: ${Number(amountOutMinimum) / (10 ** (tokenOut === HSK.tokens.tUSDT ? USDT_DEC : strategy === 'WHSK' ? WHSK_DEC : WBTC_DEC))} tokens`);
     
-    // Execute swap via vault
-    const tx = await vault.executeSwap(tokenIn, tokenOut, amountIn, amountOutMinimum, { from: CONFIG.OWNER_ADDRESS });
+    // Execute swap via vault (direct pool calls, no router)
+    const tx = await vault.executeSwap(tokenIn, tokenOut, amountIn, amountOutMinimum);
     console.log(`  Transaction sent: ${tx.hash}`);
     
     const entry = {
@@ -188,7 +220,13 @@ async function main() {
   console.log(`  MIN_SPREAD_BPS=${CONFIG.MIN_SPREAD_BPS}`);
   console.log(`  TRADE_SIZE_TUSDT=${CONFIG.TRADE_SIZE_TUSDT / 10 ** USDT_DEC} tUSDT`);
   console.log(`  MAX_DAILY_TRADES=${CONFIG.MAX_DAILY_TRADES}`);
+  console.log(`  VAULT_ADDRESS=${CONFIG.VAULT_ADDRESS}`);
   console.log('');
+
+  // Verify vault is properly configured
+  if (CONFIG.VAULT_ADDRESS === '0x0000000000000000000000000000000000000000') {
+    console.log('  WARNING: VAULT_ADDRESS not set - using DRY_RUN mode only');
+  }
 
   createJournalDir();
 

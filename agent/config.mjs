@@ -33,6 +33,13 @@ export const POOL_ABI = [
   'function token1() view returns (address)',
 ];
 
+// Hard-coded pool addresses for HSK testnet (verified on-chain 28 Nov 2026)
+// These are the LIVE pool addresses - do NOT derive via CREATE2
+export const POOLS = {
+  'WHSK/tUSDT': '0x840fa6e439F52cEa60dABec8BBB820DE80dDb542',
+  'WBTC/tUSDT': '0x9d6A06ae873aD5d34ef13Ac8afE3BA80d1A5eF07',
+};
+
 // Calculate pool price from sqrtPriceX96
 // price of token1 in terms of token0, adjusted for decimals.
 // Uniswap V3: sqrtPriceX96 is Q64.96 fixed-point representation of sqrt(price)
